@@ -20,7 +20,7 @@ devenv wt init [<path>]
 devenv wt archive [<path>]
 devenv setup [<path>]
 devenv repo add <clone-url> [--dir <dir>|<group>/<dir>] [--db] [--no-setup] [--check]
-devenv apply
+devenv apply [--update-agents]
 devenv upgrade
 ```
 
@@ -131,9 +131,10 @@ user, not root. In order, it:
    checkout is never pulled or reset;
 2. installs or upgrades mise's global tools: `node@lts`, `pnpm`, `uv` and `yq`;
 3. installs Claude Code, Cursor's CLI, Codex, pi and Grok Build (`grok`) with
-   their own installers if they're missing (they update themselves), and installs or upgrades beads
+   their own installers if they're missing, and installs or upgrades beads
    (`bd`) and beads-ui through mise. An agent CLI that's only a mise shim, from
-   an older devenv, counts as missing;
+   an older devenv, counts as missing. With `--update-agents`, it then runs
+   each one's own update, such as `claude update`;
 4. merges `{"attribution": {"commit": "", "pr": ""}}` into
    `~/.claude/settings.json`, and turns off commit and PR attribution in
    `~/.cursor/cli-config.json`, keeping everything else in those files;
@@ -151,8 +152,9 @@ is never written through: if it lacks the settings, `apply` warns and shows what
 to add. It ends with a count of warnings.
 
 **`devenv upgrade`** runs `uv tool upgrade devenv`, then the new version's
-`devenv apply`. It's how a machine picks up changes to devenv, including its tool
-lists and settings. If the upgrade fails, nothing is applied.
+`devenv apply --update-agents`. It's how a machine picks up changes to devenv,
+including its tool lists and settings, and updates the agent CLIs. If the
+upgrade fails, nothing is applied.
 
 ## Env files
 

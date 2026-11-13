@@ -37,7 +37,8 @@ class Installer:
     detach: bool = False
 
 
-# They update themselves, so they're installed only when missing. Optional.
+# Installed only when missing. Each has `<command> update`, which
+# `apply --update-agents` runs. Optional.
 AGENT_INSTALLERS = {
     "claude": Installer("https://claude.ai/install.sh"),
     "cursor-agent": Installer("https://cursor.com/install"),
@@ -270,7 +271,7 @@ def apply_agent_clis(home: Path, run: Run) -> None:
     path = None
     for command, installer in AGENT_INSTALLERS.items():
         if _installed_outside_mise(home, command):
-            log(f"{command} is installed (it updates itself)")
+            log(f"{command} is installed")
             continue
         log(f"Installing {command} from {installer.url}")
         path = path or _installer_path(home)
@@ -284,6 +285,18 @@ def apply_agent_clis(home: Path, run: Run) -> None:
         log(f"mise use -g {' '.join(args)}")
         if not _mise_use(args):
             run.optional_failed(f"mise use -g {' '.join(args)} failed")
+
+
+def update_agent_clis(home: Path, run: Run) -> None:
+    """Run each installed agent CLI's own update, with the environment its installer gets."""
+    path = _installer_path(home)
+    for command, installer in AGENT_INSTALLERS.items():
+        if not _installed_outside_mise(home, command):
+            continue
+        log(f"{command} update")
+        env = {**os.environ, **installer.env, "PATH": path}
+        if not call([command, "update"], cwd=home, env=env, detach=installer.detach):
+            run.optional_failed(f"{command} update failed")
 
 
 class SymlinkedSettings(Exception):
@@ -377,8 +390,11 @@ STEPS: list[Callable[[Path, Run], None]] = [
 ]
 
 
-def apply(home: Path | None = None) -> None:
-    """Run every step in order, then fail if a required one did."""
+def apply(home: Path | None = None, update_agents: bool = False) -> None:
+    """Run every step in order, then fail if a required one did.
+
+    `update_agents` also runs each agent CLI's own update, after the installs.
+    """
     if os.geteuid() == 0:
         raise Die("apply sets up the dev user's environment; run it as that user, not root")
     home = home or Path.home()
@@ -386,7 +402,10 @@ def apply(home: Path | None = None) -> None:
     user_bins = [str(home / ".local/bin"), str(home / ".local/share/mise/shims")]
     os.environ["PATH"] = os.pathsep.join([*user_bins, os.environ.get("PATH", "")])
     run = Run()
-    for step in STEPS:
+    steps = list(STEPS)
+    if update_agents:
+        steps.insert(steps.index(apply_agent_clis) + 1, update_agent_clis)
+    for step in steps:
         step(home, run)
     print(flush=True)
     if run.warnings:
@@ -398,7 +417,10 @@ def apply(home: Path | None = None) -> None:
 
 
 def upgrade() -> int:
-    """Upgrade devenv with uv, then apply with the new version in a new process."""
+    """Upgrade devenv with uv, then apply with the new version in a new process.
+
+    That apply also updates the agent CLIs, so the new version's list is the one used.
+    """
     log("uv tool upgrade devenv")
     if not call(["uv", "tool", "upgrade", "devenv"]):
         raise Die("uv tool upgrade devenv failed, so nothing was applied; see uv's output above")
@@ -408,5 +430,5 @@ def upgrade() -> int:
             "devenv isn't on PATH after the upgrade; "
             "run uv tool install git+https://github.com/anorth/devenv"
         )
-    log(f"{devenv} apply")
-    return status([devenv, "apply"])
+    log(f"{devenv} apply --update-agents")
+    return status([devenv, "apply", "--update-agents"])

@@ -212,7 +212,10 @@ def test_upgrade_runs_apply_as_a_new_process(home):
     home.stub("devenv", f'echo "devenv $*" >> "{home.calls}"; exit 3')
     result = home.run("upgrade")
     assert result.returncode == 3
-    assert home.calls.read_text().splitlines() == ["uv tool upgrade devenv", "devenv apply"]
+    assert home.calls.read_text().splitlines() == [
+        "uv tool upgrade devenv",
+        "devenv apply --update-agents",
+    ]
 
 
 def test_a_symlinked_shell_file_is_read_but_never_written_through(home):
@@ -310,3 +313,20 @@ def test_a_linked_checkout_of_another_repo_isnt_taken_for_the_dotfiles(home):
     assert result.returncode == 1
     assert "couldn't clone https://github.com/anorth/dotfiles" in result.stderr
     assert "projects install.sh" not in home.calls.read_text()
+
+
+def test_update_agents_runs_each_cli_s_own_update_with_its_installer_env(home):
+    home.stub("codex", f'echo "codex $* $CODEX_NON_INTERACTIVE" >> "{home.calls}"')
+    home.stub("grok", f'echo "grok $* $SHELL" >> "{home.calls}"')
+    home.ok("apply", "--update-agents")
+    calls = home.calls.read_text().splitlines()
+    for update in ["claude update", "cursor-agent update", "codex update 1", "pi update", "grok update /bin/sh"]:
+        assert update in calls
+    # After the installs, before the settings.
+    assert calls.index("claude update") > calls.index("install.sh")
+
+
+def test_a_failed_update_warns(home):
+    home.stub("pi", "exit 1")
+    result = home.ok("apply", "--update-agents")
+    assert "pi update failed (optional, continuing)" in result.stderr

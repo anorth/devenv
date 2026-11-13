@@ -68,7 +68,7 @@ def _repo_add(args: argparse.Namespace) -> None:
 
 
 def _apply(args: argparse.Namespace) -> None:
-    apply()
+    apply(update_agents=args.update_agents)
 
 
 def _upgrade(args: argparse.Namespace) -> int:
@@ -229,14 +229,20 @@ def _parser() -> argparse.ArgumentParser:
         "required one (dotfiles, mise tools, agent settings, shell files) makes it exit 1 "
         "after the rest have run. Run it as the dev user, not root.",
     )
+    apply_cmd.add_argument(
+        "--update-agents",
+        action="store_true",
+        help="also run each agent CLI's own update command",
+    )
     apply_cmd.set_defaults(run=_apply)
 
     upgrade_cmd = commands.add_parser(
         "upgrade",
-        help="upgrade devenv, then apply with the new version",
-        description="Upgrade devenv with uv tool upgrade, then run the new version's apply. "
-        "This is how a machine picks up changes to devenv and its tool lists. If the "
-        "upgrade fails, nothing is applied.",
+        help="upgrade devenv, then apply with the new version and update the agent CLIs",
+        description="Upgrade devenv with uv tool upgrade, then run the new version's "
+        "apply --update-agents, which also runs each agent CLI's own update. This is how a "
+        "machine picks up changes to devenv and its tool lists. If the upgrade fails, "
+        "nothing is applied.",
     )
     upgrade_cmd.set_defaults(run=_upgrade)
     return parser
