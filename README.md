@@ -125,10 +125,12 @@ The clone URL decides the access: HTTPS for a token, SSH for a deploy key.
 **`devenv apply`** brings the dev user's environment up to date. Run it as that
 user, not root. In order, it:
 
-1. runs the dotfiles' `install.sh`. They're `~/dotfiles`, or else the checkout
-   of `https://github.com/anorth/dotfiles` that `~/.zshrc` links into, wherever
-   it is. If there's neither, it clones them to `~/dotfiles`. An existing
-   checkout is never pulled or reset;
+1. updates the dotfiles and runs their `install.sh`. They're `~/dotfiles`, or
+   else the checkout of `https://github.com/anorth/dotfiles` that `~/.zshrc`
+   links into, wherever it is. If there's neither, it clones them to
+   `~/dotfiles`. An existing checkout is updated with `git pull --ff-only` if
+   it's clean and on a branch with an upstream. Otherwise it's left as it is,
+   with a warning: it's never reset, rebased, merged, stashed or switched;
 2. installs or upgrades mise's global tools: `node@lts`, `pnpm`, `uv` and `yq`;
 3. installs Claude Code, Cursor's CLI, Codex, pi and Grok Build (`grok`) with
    their own installers if they're missing, and installs or upgrades beads

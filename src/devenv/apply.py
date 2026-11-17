@@ -204,17 +204,68 @@ def _linked_dotfiles(home: Path) -> Path | None:
     return checkout
 
 
+def update_dotfiles(dotfiles: Path, run: Run) -> None:
+    """Fast-forward a dotfiles checkout to its upstream, if that's safe.
+
+    Only a clean checkout on a branch with an upstream is pulled, and only
+    with --ff-only. Anything else is left as it is, with a warning: nothing
+    here resets, rebases, merges, stashes or switches branches.
+    """
+    git = ["git", "-C", str(dotfiles)]
+
+    def left_alone(why: str, fix: str) -> None:
+        run.warning(f"{dotfiles} {why}, so it isn't updated; {fix}")
+
+    # Its own repo, not a directory inside another one, such as a home that's a repo.
+    top = capture([*git, "rev-parse", "--show-toplevel"])
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != dotfiles.resolve():
+        left_alone("isn't a git checkout", "update it by hand")
+        return
+    status = capture([*git, "status", "--porcelain"])
+    if status.returncode != 0 or status.stdout.strip():
+        left_alone("has local changes", f"commit or stash them, then git -C {dotfiles} pull")
+        return
+    branch = capture([*git, "symbolic-ref", "--quiet", "--short", "HEAD"])
+    if branch.returncode != 0:
+        left_alone("is on a detached HEAD", "check out a branch, then pull it")
+        return
+    upstream = capture([*git, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
+    if upstream.returncode != 0:
+        name = branch.stdout.strip()
+        left_alone(
+            f"is on {name}, which has no upstream",
+            f"set one with git -C {dotfiles} branch -u origin/{name}, then pull",
+        )
+        return
+    before = capture([*git, "rev-parse", "HEAD"]).stdout.strip()
+    pull = capture([*git, "pull", "--ff-only"])
+    if pull.returncode != 0:
+        print(pull.stdout + pull.stderr, file=sys.stderr, end="")
+        left_alone(
+            f"couldn't fast-forward to {upstream.stdout.strip()}",
+            "if it has diverged, merge or rebase it by hand; otherwise check the network",
+        )
+        return
+    after = capture([*git, "rev-parse", "HEAD"]).stdout.strip()
+    if after == before:
+        log(f"{dotfiles} is up to date")
+    else:
+        log(f"Updated {dotfiles} from {before[:7]} to {after[:7]}")
+
+
 def apply_dotfiles(home: Path, run: Run) -> None:
-    """Clone the dotfiles if they're missing, then run their installer.
+    """Clone the dotfiles if they're missing, or else update them, then run their installer.
 
     They're ~/dotfiles, or else the checkout ~/.zshrc links into. An existing
-    checkout is never pulled or reset: it's the user's to manage.
+    checkout is only ever fast-forwarded; see update_dotfiles.
     """
     dotfiles = home / DOTFILES_DIR
     if not (dotfiles.exists() or dotfiles.is_symlink()) and (linked := _linked_dotfiles(home)):
         log(f"Using the dotfiles at {linked}, which ~/.zshrc links into")
         dotfiles = linked
-    if not (dotfiles.exists() or dotfiles.is_symlink()):
+    if dotfiles.exists() or dotfiles.is_symlink():
+        update_dotfiles(dotfiles, run)
+    else:
         log(f"Cloning {DOTFILES_URL} to {dotfiles}")
         if not call(["git", "clone", DOTFILES_URL, str(dotfiles)]):
             run.required_failed(

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 
 import pytest
+from conftest import git, git_out
 
 from devenv import apply
 from devenv.apply import (
@@ -69,10 +70,16 @@ def home(machine):
     log = machine.home.parent / "calls"
     for tool in ["mise", "npx", "claude", "cursor-agent", "codex", "pi", "grok"]:
         machine.stub(tool, f'echo "{tool} $*" >> "{log}"')
-    dotfiles = machine.home / "dotfiles"
-    dotfiles.mkdir()
-    (dotfiles / "install.sh").write_text(f'#!/bin/sh\necho "install.sh" >> "{log}"\n')
-    (dotfiles / "install.sh").chmod(0o755)
+    # ~/dotfiles, cloned from a bare origin, with a seed checkout to push more from.
+    url = machine.origin("dotfiles")
+    seed = machine.home.parent / "seeds/dotfiles"
+    (seed / "install.sh").write_text(f'#!/bin/sh\necho "install.sh" >> "{log}"\n')
+    (seed / "install.sh").chmod(0o755)
+    git(seed, "add", "install.sh")
+    git(seed, "commit", "-qm", "install.sh")
+    git(seed, "push", "-q", "origin", "main")
+    git(machine.home, "clone", "-q", url, "dotfiles")
+    machine.seed = seed
     machine.calls = log
     return machine
 
@@ -234,6 +241,8 @@ def test_a_symlinked_shell_file_is_read_but_never_written_through(home):
 def test_a_symlinked_settings_file_warns_with_what_to_add(home):
     target = home.home / "dotfiles/claude-settings.json"
     target.write_text('{"model": "opus"}\n')
+    git(target.parent, "add", target.name)
+    git(target.parent, "commit", "-qm", "claude settings")
     settings = home.home / ".claude/settings.json"
     settings.parent.mkdir()
     settings.symlink_to(target)
@@ -244,6 +253,7 @@ def test_a_symlinked_settings_file_warns_with_what_to_add(home):
     assert target.read_text() == '{"model": "opus"}\n'
 
     target.write_text('{"model": "opus", "attribution": {"commit": "", "pr": ""}}\n')
+    git(target.parent, "commit", "-qam", "attribution")
     result = home.ok("apply")
     assert "apply finished with no warnings" in result.stdout
 
@@ -313,6 +323,97 @@ def test_a_linked_checkout_of_another_repo_isnt_taken_for_the_dotfiles(home):
     assert result.returncode == 1
     assert "couldn't clone https://github.com/anorth/dotfiles" in result.stderr
     assert "projects install.sh" not in home.calls.read_text()
+
+
+# ---------------------------------------------------------------- updating the dotfiles
+
+
+def push_new_install_sh(home):
+    """A new commit on origin whose install.sh logs a different line."""
+    (home.seed / "install.sh").write_text(f'#!/bin/sh\necho "install.sh v2" >> "{home.calls}"\n')
+    git(home.seed, "commit", "-qam", "v2")
+    git(home.seed, "push", "-q", "origin", "main")
+    return git_out(home.seed, "rev-parse", "HEAD")
+
+
+def dotfiles_head(home):
+    return git_out(home.home / "dotfiles", "rev-parse", "HEAD")
+
+
+def test_a_clean_checkout_behind_origin_is_fast_forwarded_before_install(home):
+    new = push_new_install_sh(home)
+    result = home.ok("apply")
+    assert dotfiles_head(home) == new
+    assert "Updated" in result.stdout
+    # The new install.sh is the one that ran.
+    assert home.calls.read_text().splitlines()[0] == "install.sh v2"
+    assert "apply finished with no warnings" in result.stdout
+
+
+def test_an_up_to_date_checkout_says_so(home):
+    result = home.ok("apply")
+    assert f"{home.home / 'dotfiles'} is up to date" in result.stdout
+    assert "!!!" not in result.stderr
+
+
+def assert_left_alone(home, result, head, why):
+    """Not updated, warned about, and still installed, without failing the run."""
+    assert dotfiles_head(home) == head
+    assert why in result.stderr
+    assert "isn't updated" in result.stderr
+    assert "install.sh" in home.calls.read_text().splitlines()
+    assert "required steps failed" not in result.stderr
+
+
+def test_a_dirty_checkout_isnt_pulled(home):
+    head = dotfiles_head(home)
+    push_new_install_sh(home)
+    (home.home / "dotfiles/notes").write_text("mine\n")
+    result = home.ok("apply")
+    assert_left_alone(home, result, head, "has local changes")
+    assert (home.home / "dotfiles/notes").read_text() == "mine\n"
+
+
+def test_a_diverged_checkout_isnt_changed(home):
+    push_new_install_sh(home)
+    dotfiles = home.home / "dotfiles"
+    (dotfiles / "local").write_text("mine\n")
+    git(dotfiles, "add", "local")
+    git(dotfiles, "commit", "-qm", "local")
+    head = dotfiles_head(home)
+    result = home.ok("apply")
+    assert_left_alone(home, result, head, "couldn't fast-forward")
+    assert git_out(dotfiles, "status", "--porcelain") == ""
+
+
+def test_a_detached_head_is_left_alone(home):
+    push_new_install_sh(home)
+    git(home.home / "dotfiles", "checkout", "-q", "--detach")
+    head = dotfiles_head(home)
+    result = home.ok("apply")
+    assert_left_alone(home, result, head, "detached HEAD")
+
+
+def test_a_branch_with_no_upstream_is_left_alone(home):
+    push_new_install_sh(home)
+    git(home.home / "dotfiles", "branch", "--unset-upstream")
+    head = dotfiles_head(home)
+    result = home.ok("apply")
+    assert_left_alone(home, result, head, "has no upstream")
+    assert git_out(home.home / "dotfiles", "branch", "--show-current") == "main"
+
+
+def test_a_fresh_clone_isnt_pulled(home):
+    shutil.rmtree(home.home / "dotfiles")
+    home.stub(
+        "git",
+        f'if [ "$1" = clone ]; then echo "git $*" >> "{home.calls}"; mkdir -p "$3"; '
+        f"printf '#!/bin/sh\\n' > \"$3/install.sh\"; chmod +x \"$3/install.sh\"; "
+        f'else echo "git $*" >> "{home.calls}"; fi',
+    )
+    home.ok("apply")
+    gits = [c for c in home.calls.read_text().splitlines() if c.startswith("git ")]
+    assert gits == [f"git clone {apply.DOTFILES_URL} {home.home / 'dotfiles'}"]
 
 
 def test_update_agents_runs_each_cli_s_own_update_with_its_installer_env(home):
