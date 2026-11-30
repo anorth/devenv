@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from conftest import git, git_out
@@ -68,7 +69,7 @@ def test_unterminated_block_is_refused():
 def home(machine):
     """A machine where every tool apply calls is a stub that logs its arguments."""
     log = machine.home.parent / "calls"
-    for tool in ["mise", "npx", "claude", "cursor-agent", "codex", "pi", "grok"]:
+    for tool in ["mise", "npx", "claude", "cursor-agent", "codex", "pi", "grok", "agy"]:
         machine.stub(tool, f'echo "{tool} $*" >> "{log}"')
     # ~/dotfiles, cloned from a bare origin, with a seed checkout to push more from.
     url = machine.origin("dotfiles")
@@ -100,7 +101,7 @@ def test_apply_runs_every_step_and_a_second_run_changes_nothing(home):
     assert "mise use -g node@lts pnpm@latest uv@latest yq@latest" in calls
     assert "mise use -g --yes npm:beads-ui@latest" in calls
     assert "npx --yes playwright install chromium" in calls
-    assert not any(c.startswith(("claude", "cursor-agent", "codex", "pi", "grok", "curl")) for c in calls)
+    assert not any(c.startswith(("claude", "cursor-agent", "codex", "pi", "grok", "agy", "curl")) for c in calls)
     assert not any("@openai/codex" in c or "pi-coding-agent" in c for c in calls)
 
     h = home.home
@@ -294,6 +295,26 @@ def test_grok_installer_runs_with_a_shell_it_doesnt_know(home):
     assert "grok installer: /bin/sh" in calls
 
 
+def test_agy_installer_gets_a_scratch_home_and_the_real_bin_dir(home):
+    """So the PATH block it appends to ~/.zshrc and ~/.bashrc goes nowhere."""
+    (home.bin / "agy").unlink()
+    home.env["PATH"] = f"{home.bin}:/usr/bin:/bin"
+    installer = (
+        f'echo "agy installer: $*" >> {home.calls}; '
+        f'echo "agy home: $HOME" >> {home.calls}; '
+        'echo "export PATH=x" >> "$HOME/.zshrc"'
+    )
+    home.stub("curl", f'echo "curl $*" >> "{home.calls}"; cat <<"EOF"\n{installer}\nEOF')
+    home.ok("apply")
+    calls = home.calls.read_text().splitlines()
+    assert "curl -fsSL https://antigravity.google/cli/install.sh" in calls
+    assert f"agy installer: --dir {home.home}/.local/bin" in calls
+    scratch = next(c for c in calls if c.startswith("agy home: ")).removeprefix("agy home: ")
+    assert scratch != str(home.home)
+    assert not Path(scratch).exists()
+    assert "export PATH=x" not in (home.home / ".zshrc").read_text()
+
+
 def dotfiles_checkout(home, origin):
     """A dotfiles checkout under ~/projects, linked from ~/.zshrc, instead of ~/dotfiles."""
     shutil.rmtree(home.home / "dotfiles")
@@ -421,7 +442,7 @@ def test_update_agents_runs_each_cli_s_own_update_with_its_installer_env(home):
     home.stub("grok", f'echo "grok $* $SHELL" >> "{home.calls}"')
     home.ok("apply", "--update-agents")
     calls = home.calls.read_text().splitlines()
-    for update in ["claude update", "cursor-agent update", "codex update 1", "pi update", "grok update /bin/sh"]:
+    for update in ["claude update", "cursor-agent update", "codex update 1", "pi update", "grok update /bin/sh", "agy update"]:
         assert update in calls
     # After the installs, before the settings.
     assert calls.index("claude update") > calls.index("install.sh")

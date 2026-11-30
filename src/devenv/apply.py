@@ -6,8 +6,10 @@ subcommand can run one on its own. Nothing here removes anything.
 
 import json
 import os
+import shlex
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +34,11 @@ class Installer:
     url: str
     shell: str = "bash"
     env: dict[str, str] = field(default_factory=dict)
+    # Passed to the script, after `{home}` in each is replaced with the home directory.
+    args: tuple[str, ...] = ()
+    # Run with HOME a new empty directory, deleted afterwards, for an installer
+    # that edits shell profiles whatever it's told.
+    scratch_home: bool = False
     # Run with no controlling terminal, for an installer that prompts on
     # /dev/tty whenever it can open it and has no setting to stop that.
     detach: bool = False
@@ -53,6 +60,16 @@ AGENT_INSTALLERS = {
     "grok": Installer("https://x.ai/cli/install.sh", env={"SHELL": "/bin/sh"}),
     # It asks what to do, and whether to start pi, on the terminal.
     "pi": Installer("https://pi.dev/install.sh", shell="sh", detach=True),
+    # Google's Antigravity CLI. Its installer appends a PATH block to
+    # ~/.zshrc and ~/.bashrc, through their symlinks into the dotfiles,
+    # whatever $SHELL is, so it gets a scratch home and is told where the real
+    # ~/.local/bin is. (Its success message names the scratch home instead.)
+    # `agy update` leaves the profiles alone.
+    "agy": Installer(
+        "https://antigravity.google/cli/install.sh",
+        args=("--dir", "{home}/.local/bin"),
+        scratch_home=True,
+    ),
 }
 
 # Each is its own `mise use -g`, so one failing doesn't stop the others. Optional.
@@ -65,7 +82,7 @@ MISE_AGENT_TOOLS = [
 ]
 
 # Deep-merged into each file under home. No agent credits itself in commits or
-# PRs. Codex has no local setting for this, and pi doesn't add any.
+# PRs. Codex has no local setting for this, and pi and agy don't add any.
 AGENT_SETTINGS = {
     ".claude/settings.json": {"attribution": {"commit": "", "pr": ""}},
     ".cursor/cli-config.json": {
@@ -315,6 +332,21 @@ def _installer_path(home: Path) -> str:
     return os.pathsep.join(dirs)
 
 
+def _run_installer(home: Path, installer: Installer, path: str) -> bool:
+    env = {**os.environ, **installer.env, "PATH": path}
+    # The one place a shell runs: vendor installers are piped from curl.
+    script = f"curl -fsSL {installer.url} | {installer.shell}"
+    if installer.args:
+        args = [arg.format(home=home) for arg in installer.args]
+        script += f" -s -- {shlex.join(args)}"
+    cmd = ["bash", "-o", "pipefail", "-c", script]
+    if not installer.scratch_home:
+        return call(cmd, cwd=home, env=env, detach=installer.detach)
+    with tempfile.TemporaryDirectory(prefix="devenv-installer-home-") as scratch:
+        env["HOME"] = scratch
+        return call(cmd, cwd=home, env=env, detach=installer.detach)
+
+
 def apply_agent_clis(home: Path, run: Run) -> None:
     """Install missing agent CLIs, and install or upgrade the ones from mise."""
     # Some installers link into ~/.local/bin only if it's already there.
@@ -326,11 +358,7 @@ def apply_agent_clis(home: Path, run: Run) -> None:
             continue
         log(f"Installing {command} from {installer.url}")
         path = path or _installer_path(home)
-        env = {**os.environ, **installer.env, "PATH": path}
-        # The one place a shell runs: vendor installers are piped from curl.
-        script = f"curl -fsSL {installer.url} | {installer.shell}"
-        cmd = ["bash", "-o", "pipefail", "-c", script]
-        if not call(cmd, cwd=home, env=env, detach=installer.detach):
+        if not _run_installer(home, installer, path):
             run.optional_failed(f"couldn't install {command} from {installer.url}")
     for args in MISE_AGENT_TOOLS:
         log(f"mise use -g {' '.join(args)}")

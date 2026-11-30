@@ -132,10 +132,11 @@ user, not root. In order, it:
    it's clean and on a branch with an upstream. Otherwise it's left as it is,
    with a warning: it's never reset, rebased, merged, stashed or switched;
 2. installs or upgrades mise's global tools: `node@lts`, `pnpm`, `uv` and `yq`;
-3. installs Claude Code, Cursor's CLI, Codex, pi and Grok Build (`grok`) with
-   their own installers if they're missing, and installs or upgrades beads
-   (`bd`) and beads-ui through mise. An agent CLI that's only a mise shim, from
-   an older devenv, counts as missing. With `--update-agents`, it then runs
+3. installs Claude Code, Cursor's CLI, Codex, pi, Grok Build (`grok`) and
+   Google's Antigravity CLI (`agy`) with their own installers if they're
+   missing, and installs or upgrades beads (`bd`) and beads-ui through mise.
+   An agent CLI that's only a mise shim, from an older devenv, counts as
+   missing. With `--update-agents`, it then runs
    each one's own update, such as `claude update`;
 4. merges `{"attribution": {"commit": "", "pr": ""}}` into
    `~/.claude/settings.json`, and turns off commit and PR attribution in
