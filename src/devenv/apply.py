@@ -48,15 +48,16 @@ class Installer:
 # `apply --update-agents` runs. Optional.
 AGENT_INSTALLERS = {
     "claude": Installer("https://claude.ai/install.sh"),
-    "cursor-agent": Installer("https://cursor.com/install"),
+    # Not installed, or updated by --update-agents, for now.
+    # "cursor-agent": Installer("https://cursor.com/install"),
     # Without this it asks on the terminal whether to start Codex.
     "codex": Installer(
         "https://chatgpt.com/codex/install.sh", shell="sh", env={"CODEX_NON_INTERACTIVE": "1"}
     ),
     # Grok Build. It links grok and agent into ~/.local/bin (taking agent from
-    # Cursor's, which is fine). A $SHELL it doesn't know is the only way to stop
-    # it adding a block to ~/.zshrc or ~/.bashrc, which it writes through a
-    # symlink into the dotfiles.
+    # Cursor's, if that's there, which is fine). A $SHELL it doesn't know is
+    # the only way to stop it adding a block to ~/.zshrc or ~/.bashrc, which
+    # it writes through a symlink into the dotfiles.
     "grok": Installer("https://x.ai/cli/install.sh", env={"SHELL": "/bin/sh"}),
     # It asks what to do, and whether to start pi, on the terminal.
     "pi": Installer("https://pi.dev/install.sh", shell="sh", detach=True),
@@ -85,9 +86,10 @@ MISE_AGENT_TOOLS = [
 # PRs. Codex has no local setting for this, and pi and agy don't add any.
 AGENT_SETTINGS = {
     ".claude/settings.json": {"attribution": {"commit": "", "pr": ""}},
-    ".cursor/cli-config.json": {
-        "attribution": {"attributeCommitsToAgent": False, "attributePRsToAgent": False}
-    },
+    # Not written while Cursor's CLI isn't installed, so ~/.cursor isn't made.
+    # ".cursor/cli-config.json": {
+    #     "attribution": {"attributeCommitsToAgent": False, "attributePRsToAgent": False}
+    # },
 }
 
 USER_PATH = "$HOME/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"

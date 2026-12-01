@@ -86,7 +86,7 @@ def home(machine):
 
 
 def digests(home):
-    paths = [".zshenv", ".bashrc", ".zshrc", ".claude/settings.json", ".cursor/cli-config.json"]
+    paths = [".zshenv", ".bashrc", ".zshrc", ".claude/settings.json"]
     present = [p for p in paths if (home / p).exists()]
     return {p: hashlib.sha256((home / p).read_bytes()).hexdigest() for p in present}
 
@@ -109,6 +109,7 @@ def test_apply_runs_every_step_and_a_second_run_changes_nothing(home):
     assert (h / ".bashrc").read_text() == f"# distro bashrc\n\n{BASHRC_BLOCK}"
     settings = json.loads((h / ".claude/settings.json").read_text())
     assert settings == {"attribution": {"commit": "", "pr": ""}}
+    assert not (h / ".cursor").exists()
     assert (h / ".zshrc").read_text() == apply.ZSHRC_FALLBACK
 
     before = digests(h)
@@ -129,7 +130,7 @@ def test_settings_keep_other_keys(home):
 
 
 def test_invalid_settings_are_left_untouched_and_fail_the_run(home):
-    settings = home.home / ".cursor/cli-config.json"
+    settings = home.home / ".claude/settings.json"
     settings.parent.mkdir()
     settings.write_text("{not json")
     result = home.run("apply")
@@ -138,7 +139,6 @@ def test_invalid_settings_are_left_untouched_and_fail_the_run(home):
     assert "required steps failed: agent settings" in result.stderr
     # The rest still ran.
     assert (home.home / ".zshenv").read_text() == ZSHENV
-    assert json.loads((home.home / ".claude/settings.json").read_text())["attribution"]["pr"] == ""
 
 
 def test_existing_zshrc_is_left_alone(home):
@@ -442,7 +442,7 @@ def test_update_agents_runs_each_cli_s_own_update_with_its_installer_env(home):
     home.stub("grok", f'echo "grok $* $SHELL" >> "{home.calls}"')
     home.ok("apply", "--update-agents")
     calls = home.calls.read_text().splitlines()
-    for update in ["claude update", "cursor-agent update", "codex update 1", "pi update", "grok update /bin/sh", "agy update"]:
+    for update in ["claude update", "codex update 1", "pi update", "grok update /bin/sh", "agy update"]:
         assert update in calls
     # After the installs, before the settings.
     assert calls.index("claude update") > calls.index("install.sh")
