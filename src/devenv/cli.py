@@ -221,11 +221,11 @@ def _parser() -> argparse.ArgumentParser:
 
     apply_cmd = commands.add_parser(
         "apply",
-        help="install and update the dev user's tools, agent settings and shell files",
+        help="install and update the dev user's tools, agent skills, settings and shell files",
         description="Bring the dev user's environment up to date: dotfiles, mise's global "
-        "tools, the agent CLIs and their settings, Playwright's Chromium, and the PATH in "
-        "~/.zshenv and ~/.bashrc. It only installs and updates, never removes, and a second "
-        "run changes nothing. A failed optional step (agent CLIs, Chromium) warns; a failed "
+        "tools, the agent CLIs, skills and settings, Playwright's Chromium, and the PATH in "
+        "~/.zshenv and ~/.bashrc. It removes skills deleted from the anorth/agent-skills "
+        "catalog. A failed optional step (agent CLIs, skills, Chromium) warns. A failed "
         "required one (dotfiles, mise tools, agent settings, shell files) makes it exit 1 "
         "after the rest have run. Run it as the dev user, not root.",
     )

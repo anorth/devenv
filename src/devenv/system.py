@@ -9,13 +9,17 @@ from devenv.ui import Die
 
 
 def capture(
-    cmd: list[str], stdin: str | None = None, cwd: Path | None = None
+    cmd: list[str],
+    stdin: str | None = None,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run quietly and return the result. A missing command is an ordinary failure."""
     try:
         return subprocess.run(
             cmd,
             cwd=cwd,
+            env=env,
             input=stdin,
             capture_output=True,
             text=True,

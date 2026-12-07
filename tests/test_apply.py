@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import git, git_out
 
-from devenv import apply
+from devenv import apply, skills
 from devenv.apply import (
     BASHRC_BLOCK,
     OLD_BASHRC_BLOCK,
@@ -82,6 +82,12 @@ def home(machine):
     git(machine.home, "clone", "-q", url, "dotfiles")
     machine.seed = seed
     machine.calls = log
+    machine.stub("npx", f'''echo "npx $*" >> "{log}"
+if [ "$3" = add ]; then
+  printf '%s' '[{{"name":"current","status":"installed"}}]'
+fi''')
+    machine.env.pop("XDG_STATE_HOME", None)
+    machine.env.pop("CLAUDE_CONFIG_DIR", None)
     return machine
 
 
@@ -118,6 +124,84 @@ def test_apply_runs_every_step_and_a_second_run_changes_nothing(home):
     assert digests(h) == before
     assert {p: (h / p).stat().st_mtime_ns for p in before} == mtimes
     assert "is up to date" in again.stdout
+
+
+def catalog_entry(name, commit):
+    return {
+        "source": skills.SOURCE,
+        "sourceType": "github",
+        "skillPath": f"skills/{name}/SKILL.md",
+        "commit": commit,
+    }
+
+
+def test_apply_reconciles_global_skills(home):
+    state = home.home / ".state"
+    (state / "skills").mkdir(parents=True)
+    home.env["XDG_STATE_HOME"] = str(state)
+    lock = state / "skills/.skill-lock.json"
+    entries = {
+        "current": catalog_entry("current", "old"),
+        "deleted": catalog_entry("deleted", "old"),
+        "external": {**catalog_entry("external", "old"), "source": "someone/else"},
+    }
+    lock.write_text(json.dumps({"version": 3, "skills": entries}))
+    shared = home.home / ".agents/skills"
+    claude = home.home / ".claude/skills"
+    for directory in (shared, claude):
+        directory.mkdir(parents=True)
+    for name in ("current", "deleted", "local", "external"):
+        (shared / name).mkdir()
+        (shared / name / "SKILL.md").write_text("original")
+    (claude / "current").symlink_to(shared / "current")
+    (claude / "external").symlink_to(shared / "external")
+
+    installed = {
+        **entries, "current": catalog_entry("current", "new"), "new": catalog_entry("new", "new"),
+    }
+    after_prune = {name: entry for name, entry in installed.items() if name != "deleted"}
+    home.stub(
+        "npx",
+        f"""echo "npx $*" >> "{home.calls}"
+case "$3" in
+  add)
+    echo installed > "{shared}/current/SKILL.md"
+    mkdir -p "{shared}/new"
+    echo installed > "{shared}/new/SKILL.md"
+    printf '%s' '{json.dumps({"version": 3, "skills": installed})}' > "{lock}"
+    printf '%s' '[{{"name":"current","status":"installed"}},{{"name":"new","status":"installed"}}]'
+    ;;
+  remove)
+    rm -r "{shared}/deleted"
+    printf '%s' '{json.dumps({"version": 3, "skills": after_prune})}' > "{lock}"
+    ;;
+esac""",
+    )
+    home.ok("apply")
+    calls = home.calls.read_text().splitlines()
+    assert " ".join([
+        *skills.CLI, "add", f"{skills.REPO}/tree/main/skills", "--global", "--yes",
+        "--agent", "codex", "antigravity-cli", "grok", "claude-code", "--json",
+    ]) in calls
+    assert " ".join([*skills.CLI, "remove", "--global", "--yes", "--skill", "deleted"]) in calls
+    assert (claude / "current").resolve() == shared / "current"
+    assert (shared / "current/SKILL.md").read_text().strip() == "installed"
+    assert (shared / "new/SKILL.md").read_text().strip() == "installed"
+    assert (shared / "local/SKILL.md").read_text() == "original"
+    assert (claude / "external/SKILL.md").read_text() == "original"
+    assert not (shared / "deleted").exists()
+
+
+@pytest.mark.parametrize("add_result", ["exit 1", "echo '[]'"])
+def test_apply_leaves_old_skills_when_sync_fails(home, add_result):
+    shared = home.home / ".agents/skills"
+    (shared / "deleted").mkdir(parents=True)
+    lock = shared.parent / ".skill-lock.json"
+    lock.write_text(json.dumps({"skills": {"deleted": catalog_entry("deleted", "old")}}))
+    home.stub("npx", f'if [ "$3" = add ]; then {add_result}; fi')
+    result = home.ok("apply")
+    assert "agent skills:" in result.stderr
+    assert (shared / "deleted").is_dir()
 
 
 def test_settings_keep_other_keys(home):
@@ -163,14 +247,14 @@ def test_optional_failures_warn_and_required_ones_fail(home):
     home.stub("npx", "exit 1")
     result = home.ok("apply")
     assert "playwright install chromium failed (optional, continuing)" in result.stderr
-    assert "apply finished with 1 warning(s)" in result.stdout
+    assert "apply finished with 2 warning(s)" in result.stdout
 
     home.stub("mise", "exit 1")
     result = home.run("apply")
     assert result.returncode == 1
     assert "required steps failed: mise tools" in result.stderr
-    # Two mise agent tools and Chromium also warned.
-    assert "apply finished with 4 warning(s)" in result.stdout
+    # Two mise agent tools, skills and Chromium also warned.
+    assert "apply finished with 5 warning(s)" in result.stdout
 
 
 def test_a_missing_agent_cli_is_installed(home):
@@ -428,9 +512,17 @@ def test_a_fresh_clone_isnt_pulled(home):
     shutil.rmtree(home.home / "dotfiles")
     home.stub(
         "git",
-        f'if [ "$1" = clone ]; then echo "git $*" >> "{home.calls}"; mkdir -p "$3"; '
-        f"printf '#!/bin/sh\\n' > \"$3/install.sh\"; chmod +x \"$3/install.sh\"; "
-        f'else echo "git $*" >> "{home.calls}"; fi',
+        f"""case "$1 $2" in
+  "clone {apply.DOTFILES_URL}")
+    echo "git $*" >> "{home.calls}"
+    mkdir -p "$3"
+    printf '#!/bin/sh\n' > "$3/install.sh"
+    chmod +x "$3/install.sh"
+    ;;
+  *)
+    echo "git $*" >> "{home.calls}"
+    ;;
+esac""",
     )
     home.ok("apply")
     gits = [c for c in home.calls.read_text().splitlines() if c.startswith("git ")]

@@ -138,16 +138,21 @@ user, not root. In order, it:
    that's only a mise shim, from an older devenv, counts as missing. With
    `--update-agents`, it then runs each one's own update, such as
    `claude update`;
-4. merges some default settings into the agent CLIs' config files, such as
+4. installs or updates the global skills from the `skills/` directory in
+   [anorth/agent-skills](https://github.com/anorth/agent-skills) using `npx skills`.
+   Codex and other agents that read `~/.agents/skills` use the shared install.
+   Antigravity CLI, Grok Build, and Claude Code get links in their global skills directories.
+   Apply removes catalog skills that were deleted upstream.
+   It uses the Skills CLI's global lock to identify installed catalog skills;
+5. merges some default settings into the agent CLIs' config files, such as
    turning off commit attribution, keeping everything else in them;
-5. installs Playwright's Chromium;
-6. writes the PATH (`~/bin`, `~/.local/bin` and mise's shims) to `~/.zshenv`,
+6. installs Playwright's Chromium;
+7. writes the PATH (`~/bin`, `~/.local/bin` and mise's shims) to `~/.zshenv`,
    which devenv owns, and to a marked block in `~/.bashrc`, which also sources
    `~/.config/shell/common.sh`. If there's no `~/.zshrc`, it writes a minimal one.
 
-The `@latest` tools are upgraded on each run; nothing is pinned, and nothing is
-ever removed. A second run with nothing new changes no files. A failed optional
-step (the agent CLIs, Chromium) warns. A failed required step (dotfiles, mise's
+The `@latest` tools are upgraded on each run. A failed optional
+step (the agent CLIs, skills, Chromium) warns. A failed required step (dotfiles, mise's
 global tools, a settings file that isn't valid JSON, which is left as it is)
 makes `apply` exit 1 once the rest have run. A settings file that's a symlink
 is never written through: if it lacks the settings, `apply` warns and shows what

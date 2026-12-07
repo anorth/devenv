@@ -1,7 +1,7 @@
-"""Converging the user-level environment: tools, agent settings and shell files.
+"""Converging the user-level environment: tools, skills, settings and shell files.
 
 Each step is a plain function taking the home directory and a Run, so a later
-subcommand can run one on its own. Nothing here removes anything.
+subcommand can run one on its own.
 """
 
 import json
@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from devenv import rules
+from devenv import rules, skills
 from devenv.system import call, capture, status
 from devenv.ui import Die, log, warn
 
@@ -321,7 +321,7 @@ def _installed_outside_mise(home: Path, command: str) -> bool:
 
 
 def _installer_path(home: Path) -> str:
-    """PATH for the installers: mise's shims left out, mise's node put in by its real directory.
+    """PATH for installers and skills, with mise's Node directory in place of its shims.
 
     A shim left from devenv's old mise installs would otherwise look like a
     conflicting install (pi's installer refuses to replace one). Pi's needs node.
@@ -378,6 +378,13 @@ def update_agent_clis(home: Path, run: Run) -> None:
         env = {**os.environ, **installer.env, "PATH": path}
         if not call([command, "update"], cwd=home, env=env, detach=installer.detach):
             run.optional_failed(f"{command} update failed")
+
+
+def apply_agent_skills(home: Path, run: Run) -> None:
+    try:
+        skills.sync(home, _installer_path(home))
+    except (OSError, skills.SkillsError) as err:
+        run.optional_failed(f"agent skills: {err}")
 
 
 class SymlinkedSettings(Exception):
@@ -465,6 +472,7 @@ STEPS: list[Callable[[Path, Run], None]] = [
     apply_dotfiles,
     apply_mise_tools,
     apply_agent_clis,
+    apply_agent_skills,
     apply_agent_settings,
     apply_chromium,
     apply_shell_files,
