@@ -14,25 +14,33 @@ from devenv.apply import (
     BASHRC_BLOCK,
     OLD_BASHRC_BLOCK,
     ZSHENV,
-    deep_merge,
+    merge_into,
     with_bashrc_block,
 )
 
 
-def test_deep_merge_keeps_unrelated_keys():
+def test_merge_keeps_unrelated_keys():
     base = {"model": "x", "attribution": {"commit": "Co-authored", "other": 1}, "list": [1]}
     add = {"attribution": {"commit": "", "pr": ""}}
-    assert deep_merge(base, add) == {
+    merge_into(base, add, overwrite=True)
+    assert base == {
         "model": "x",
         "attribution": {"commit": "", "other": 1, "pr": ""},
         "list": [1],
     }
-    assert base["attribution"] == {"commit": "Co-authored", "other": 1}
+    assert add == {"attribution": {"commit": "", "pr": ""}}
 
 
-def test_deep_merge_replaces_a_non_object():
-    merged = deep_merge({"attribution": "on"}, {"attribution": {"pr": ""}})
-    assert merged == {"attribution": {"pr": ""}}
+def test_merge_replaces_a_non_object():
+    base = {"attribution": "on"}
+    merge_into(base, {"attribution": {"pr": ""}}, overwrite=True)
+    assert base == {"attribution": {"pr": ""}}
+
+
+def test_merge_without_overwrite_only_fills_gaps():
+    base = {"theme": "light", "tui": {"other": 1}, "flag": "on"}
+    merge_into(base, {"theme": "auto", "tui": {"done": True}, "flag": {"x": 1}}, overwrite=False)
+    assert base == {"theme": "light", "tui": {"other": 1, "done": True}, "flag": "on"}
 
 
 def test_bashrc_block_is_appended_once():
@@ -92,7 +100,10 @@ fi''')
 
 
 def digests(home):
-    paths = [".zshenv", ".bashrc", ".zshrc", ".claude/settings.json"]
+    paths = [
+        ".zshenv", ".bashrc", ".zshrc",
+        ".claude/settings.json", ".claude.json", ".codex/config.toml",
+    ]
     present = [p for p in paths if (home / p).exists()]
     return {p: hashlib.sha256((home / p).read_bytes()).hexdigest() for p in present}
 
@@ -114,7 +125,10 @@ def test_apply_runs_every_step_and_a_second_run_changes_nothing(home):
     assert (h / ".zshenv").read_text() == ZSHENV
     assert (h / ".bashrc").read_text() == f"# distro bashrc\n\n{BASHRC_BLOCK}"
     settings = json.loads((h / ".claude/settings.json").read_text())
-    assert settings == {"attribution": {"commit": "", "pr": ""}}
+    assert settings == {"attribution": {"commit": "", "pr": ""}, "theme": "auto"}
+    assert json.loads((h / ".claude.json").read_text()) == {"hasCompletedOnboarding": True}
+    codex = (h / ".codex/config.toml").read_text()
+    assert codex == "[tui]\nscreen_reader_detection_done = true\n"
     assert not (h / ".cursor").exists()
     assert (h / ".zshrc").read_text() == apply.ZSHRC_FALLBACK
 
@@ -210,7 +224,42 @@ def test_settings_keep_other_keys(home):
     settings.write_text(json.dumps({"model": "opus", "attribution": {"commit": "x"}}))
     home.ok("apply")
     merged = json.loads(settings.read_text())
-    assert merged == {"model": "opus", "attribution": {"commit": "", "pr": ""}}
+    assert merged == {"model": "opus", "attribution": {"commit": "", "pr": ""}, "theme": "auto"}
+
+
+def test_first_run_defaults_keep_the_users_choices(home):
+    settings = home.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"theme": "light"}))
+    claude_json = home.home / ".claude.json"
+    claude_json.write_text(json.dumps({"hasCompletedOnboarding": False, "projects": {}}))
+    home.ok("apply")
+    assert json.loads(settings.read_text())["theme"] == "light"
+    assert json.loads(claude_json.read_text()) == {"hasCompletedOnboarding": False, "projects": {}}
+
+
+def test_codex_config_keeps_its_comments_and_tables(home):
+    config = home.home / ".codex/config.toml"
+    config.parent.mkdir()
+    config.write_text(
+        '# mine\nmodel = "x"\n\n[tui.model_availability_nux]\n"gpt" = 4\n\n'
+        '[projects."/a"]\ntrust_level = "trusted"\n'
+    )
+    home.ok("apply")
+    assert config.read_text() == (
+        '# mine\nmodel = "x"\n\n[tui]\nscreen_reader_detection_done = true\n\n'
+        '[tui.model_availability_nux]\n"gpt" = 4\n\n[projects."/a"]\ntrust_level = "trusted"\n'
+    )
+
+
+def test_invalid_codex_config_is_left_untouched_and_fails_the_run(home):
+    config = home.home / ".codex/config.toml"
+    config.parent.mkdir()
+    config.write_text("[tui\n")
+    result = home.run("apply")
+    assert result.returncode == 1
+    assert config.read_text() == "[tui\n"
+    assert "isn't valid TOML" in result.stderr
 
 
 def test_invalid_settings_are_left_untouched_and_fail_the_run(home):
@@ -337,7 +386,9 @@ def test_a_symlinked_settings_file_warns_with_what_to_add(home):
     assert "apply finished with 1 warning(s)" in result.stdout
     assert target.read_text() == '{"model": "opus"}\n'
 
-    target.write_text('{"model": "opus", "attribution": {"commit": "", "pr": ""}}\n')
+    target.write_text(
+        '{"model": "opus", "attribution": {"commit": "", "pr": ""}, "theme": "dark"}\n'
+    )
     git(target.parent, "commit", "-qam", "attribution")
     result = home.ok("apply")
     assert "apply finished with no warnings" in result.stdout

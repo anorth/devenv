@@ -4,15 +4,19 @@ Each step is a plain function taking the home directory and a Run, so a later
 subcommand can run one on its own.
 """
 
+import copy
 import json
 import os
 import shlex
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import tomlkit
+import tomlkit.exceptions
 
 from devenv import rules, skills
 from devenv.system import call, capture, status
@@ -82,14 +86,32 @@ MISE_AGENT_TOOLS = [
     ["--yes", "npm:beads-ui@latest"],
 ]
 
-# Deep-merged into each file under home. No agent credits itself in commits or
-# PRs. Codex has no local setting for this, and pi and agy don't add any.
+
+@dataclass(frozen=True)
+class AgentSettings:
+    """What's deep-merged into one agent config file under home, keeping its other keys."""
+
+    # Always written, replacing what's there.
+    enforce: dict = field(default_factory=dict)
+    # Written only where the file has no value, so a choice made later in the
+    # agent's own UI stays.
+    defaults: dict = field(default_factory=dict)
+
+
+# No agent credits itself in commits or PRs: Codex has no local setting for
+# this, and pi and agy don't add any. The defaults skip the screens an agent
+# shows on its first run, which otherwise stall it until someone answers.
 AGENT_SETTINGS = {
-    ".claude/settings.json": {"attribution": {"commit": "", "pr": ""}},
+    ".claude/settings.json": AgentSettings(
+        enforce={"attribution": {"commit": "", "pr": ""}},
+        defaults={"theme": "auto"},
+    ),
+    ".claude.json": AgentSettings(defaults={"hasCompletedOnboarding": True}),
+    ".codex/config.toml": AgentSettings(defaults={"tui": {"screen_reader_detection_done": True}}),
     # Not written while Cursor's CLI isn't installed, so ~/.cursor isn't made.
-    # ".cursor/cli-config.json": {
+    # ".cursor/cli-config.json": AgentSettings(enforce={
     #     "attribution": {"attributeCommitsToAgent": False, "attributePRsToAgent": False}
-    # },
+    # }),
 }
 
 USER_PATH = "$HOME/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
@@ -144,15 +166,18 @@ class Run:
 # ---------------------------------------------------------------- pure logic
 
 
-def deep_merge(base: dict, add: dict) -> dict:
-    """`add` merged into `base`, recursing into objects, as jq's `*` does."""
-    merged = dict(base)
+def merge_into(target: MutableMapping, add: Mapping, overwrite: bool) -> None:
+    """Merge `add` into `target` in place, recursing into objects.
+
+    With `overwrite`, `add` wins, as in jq's `*`. Without it, only keys that
+    `target` lacks are added. In place, so a TOML document keeps its layout.
+    """
     for key, value in add.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = deep_merge(merged[key], value)
-        else:
-            merged[key] = value
-    return merged
+        current = target.get(key)
+        if isinstance(value, Mapping) and isinstance(current, MutableMapping):
+            merge_into(current, value, overwrite)
+        elif overwrite or key not in target:
+            target[key] = copy.deepcopy(value)
 
 
 def with_bashrc_block(text: str) -> str:
@@ -391,39 +416,60 @@ class SymlinkedSettings(Exception):
     """A settings file that needs changing is a symlink, probably into dotfiles."""
 
 
-def merge_settings_file(path: Path, add: dict) -> bool:
-    """Deep-merge `add` into a JSON file, keeping its other keys; say whether it changed.
+def _parse_settings(path: Path, text: str) -> MutableMapping:
+    """A config file's content as a mapping; a TOML one keeps its comments and layout."""
+    if not text.strip():
+        return tomlkit.document() if path.suffix == ".toml" else {}
+    if path.suffix == ".toml":
+        try:
+            return tomlkit.parse(text)
+        except tomlkit.exceptions.ParseError as err:
+            raise ValueError(f"{path} isn't valid TOML ({err})") from None
+    try:
+        current = json.loads(text)
+    except json.JSONDecodeError as err:
+        raise ValueError(f"{path} isn't valid JSON ({err})") from None
+    if not isinstance(current, dict):
+        raise ValueError(f"{path} isn't a JSON object")
+    return current
 
-    A file that isn't a JSON object is left untouched, since overwriting it
-    would lose an agent's config. A symlink is never written through: the
-    file it points to is someone else's to edit.
+
+def _format_settings(path: Path, settings: Mapping) -> str:
+    if path.suffix == ".toml":
+        return tomlkit.dumps(settings)
+    return json.dumps(settings, indent=2) + "\n"
+
+
+def merge_settings_file(path: Path, settings: AgentSettings) -> bool:
+    """Merge settings into a JSON or TOML file, keeping its other keys; say whether it changed.
+
+    A file that can't be parsed is left untouched, since overwriting it would
+    lose an agent's config. A symlink is never written through: the file it
+    points to is someone else's to edit.
     """
     text = path.read_text() if path.is_file() else ""
-    if text.strip():
-        try:
-            current = json.loads(text)
-        except json.JSONDecodeError as err:
-            raise ValueError(f"{path} isn't valid JSON ({err})") from None
-        if not isinstance(current, dict):
-            raise ValueError(f"{path} isn't a JSON object")
-    else:
-        current = {}
-    merged = deep_merge(current, add)
-    if merged == current and text.strip():
+    current = _parse_settings(path, text)
+    before = copy.deepcopy(current)
+    merge_into(current, settings.defaults, overwrite=False)
+    merge_into(current, settings.enforce, overwrite=True)
+    if current == before and text.strip():
         return False
     if path.is_symlink():
+        wanted: dict = {}
+        merge_into(wanted, settings.defaults, overwrite=True)
+        merge_into(wanted, settings.enforce, overwrite=True)
         raise SymlinkedSettings(
             f"{path} is a symlink to {os.readlink(path)}, so devenv leaves it alone. "
-            f"Merge this into it yourself:\n{json.dumps(add, indent=2)}"
+            f"Merge this into it yourself:\n{_format_settings(path, wanted).rstrip()}"
         )
-    return _write_if_changed(path, json.dumps(merged, indent=2) + "\n")
+    return _write_if_changed(path, _format_settings(path, current))
 
 
 def apply_agent_settings(home: Path, run: Run) -> None:
-    for rel, add in AGENT_SETTINGS.items():
+    for rel, settings in AGENT_SETTINGS.items():
         path = home / rel
         try:
-            _say_written(path, merge_settings_file(path, add))
+            _say_written(path, merge_settings_file(path, settings))
         except SymlinkedSettings as err:
             run.warning(str(err))
         except (ValueError, OSError) as err:

@@ -144,8 +144,11 @@ user, not root. In order, it:
    Antigravity CLI, Grok Build, and Claude Code get links in their global skills directories.
    Apply removes catalog skills that were deleted upstream.
    It uses the Skills CLI's global lock to identify installed catalog skills;
-5. merges some default settings into the agent CLIs' config files, such as
-   turning off commit attribution, keeping everything else in them;
+5. merges some settings into the agent CLIs' config files, keeping everything
+   else in them. It turns off commit attribution, and sets defaults that skip
+   Claude Code's and Codex's first-run screens, such as the theme picker. A
+   default is only written where the file has no value, so a choice made later
+   in the agent stays;
 6. installs Playwright's Chromium;
 7. writes the PATH (`~/bin`, `~/.local/bin` and mise's shims) to `~/.zshenv`,
    which devenv owns, and to a marked block in `~/.bashrc`, which also sources
@@ -153,7 +156,7 @@ user, not root. In order, it:
 
 The `@latest` tools are upgraded on each run. A failed optional
 step (the agent CLIs, skills, Chromium) warns. A failed required step (dotfiles, mise's
-global tools, a settings file that isn't valid JSON, which is left as it is)
+global tools, a settings file that isn't valid JSON or TOML, which is left as it is)
 makes `apply` exit 1 once the rest have run. A settings file that's a symlink
 is never written through: if it lacks the settings, `apply` warns and shows what
 to add. It ends with a count of warnings.

@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "Manage checkouts, worktrees and the user-level environment inside a dev VM"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "tomlkit>=0.15.3",
+]
 
 [project.scripts]
 devenv = "devenv.cli:main"
